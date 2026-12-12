@@ -19,6 +19,7 @@
   const buttonId = 'magrailbot-authorize-button';
   let handoff = null;
   let consentHost = null;
+  let parentDockStyle = null;
 
   if (
     !officialOrigins.includes(window.location.origin) ||
@@ -138,6 +139,78 @@
     updateButton();
   }
 
+  /** 仅在同源 /rakuen 的 iframe#right 内返回父文档，顶层或跨源安全跳过 */
+  function getParentRakuenDocument() {
+    try {
+      if (window.parent === window) {
+        return null;
+      }
+      const parentWindow = window.parent;
+      const frame = window.frameElement;
+      if (
+        !frame ||
+        frame.tagName !== 'IFRAME' ||
+        frame.id !== 'right' ||
+        parentWindow.location.origin !== window.location.origin ||
+        !/^\/rakuen\/?$/.test(parentWindow.location.pathname)
+      ) {
+        return null;
+      }
+      return parentWindow.document;
+    } catch {
+      return null;
+    }
+  }
+
+  /** 通过本次创建的临时样式隐藏父文档 #dock，避免改写其原有样式或影响其他节点 */
+  function hideParentDock() {
+    if (parentDockStyle) {
+      return;
+    }
+    const parentDoc = getParentRakuenDocument();
+    const container = parentDoc?.head || parentDoc?.documentElement;
+    if (!parentDoc || !container) {
+      return;
+    }
+    let style = null;
+    try {
+      style = parentDoc.createElement('style');
+      style.textContent = '#dock { display: none !important; }';
+      container.append(style);
+      parentDockStyle = style;
+    } catch {
+      try {
+        style?.remove();
+      } catch {
+        // 父文档不可访问或已卸载时忽略回滚异常
+      }
+    }
+  }
+
+  /** 移除本次创建的临时样式，恢复父文档 #dock 显示 */
+  function restoreParentDock() {
+    const style = parentDockStyle;
+    parentDockStyle = null;
+    try {
+      style?.remove();
+    } catch {
+      // 父文档不可访问或已卸载时忽略清理异常
+    }
+  }
+
+  /**
+   * 清理指定或当前授权弹窗宿主并恢复父文档 #dock 显示
+   * @param {HTMLElement | null} [targetHost=consentHost] 本次弹窗宿主，缺省时清理当前宿主
+   */
+  function closeConsent(targetHost = consentHost) {
+    if (!targetHost || consentHost !== targetHost) {
+      return;
+    }
+    consentHost = null;
+    restoreParentDock();
+    targetHost.remove();
+  }
+
   /** 复用 TinyGrail 的按钮及弹窗样式，授权确认保留浏览器点击手势 */
   function showConsent() {
     if (handoff || consentHost) {
@@ -150,8 +223,8 @@
       return;
     }
 
-    consentHost = document.createElement('div');
-    consentHost.className = 'tinygrail';
+    const host = document.createElement('div');
+    host.className = 'tinygrail';
     const dialog = document.createElement('dialog');
     dialog.className = 'modal modal-bottom sm:modal-middle overflow-hidden';
     dialog.setAttribute('aria-labelledby', 'magrailbot-authorize-title');
@@ -187,15 +260,21 @@
       startHandoff();
     });
     dialog.addEventListener('close', () => {
-      consentHost?.remove();
-      consentHost = null;
+      closeConsent(host);
     });
     actions.append(cancel, authorize);
     box.append(title, description, actions);
     dialog.append(box);
-    consentHost.append(dialog);
-    document.body.append(consentHost);
-    dialog.showModal();
+    host.append(dialog);
+    consentHost = host;
+    try {
+      document.body.append(host);
+      dialog.showModal();
+    } catch {
+      closeConsent(host);
+      return;
+    }
+    hideParentDock();
   }
 
   /** 在小圣杯首页操作区添加入口按钮 */
@@ -232,8 +311,7 @@
     document.removeEventListener('DOMContentLoaded', observeActions);
     observer.disconnect();
     finishHandoff();
-    consentHost?.remove();
-    consentHost = null;
+    closeConsent();
   });
   window.addEventListener('pageshow', event => {
     if (event.persisted) {
