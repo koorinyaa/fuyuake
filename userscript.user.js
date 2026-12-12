@@ -1,179 +1,243 @@
 // ==UserScript==
-// @name        fuyuakeJump
-// @author      mtcode
-// @include     http*://bgm.tv/*
-// @include     http*://bangumi.tv/*
-// @include     http*://chii.in/*
+// @name         MagrailBot
+// @namespace    magrailbot
+// @version      1.0
+// @description  为小圣杯添加 MagrailBot 授权入口
+// @match        https://bgm.tv/rakuen/home*
+// @match        https://bangumi.tv/rakuen/home*
+// @match        https://chii.in/rakuen/home*
+// @grant        none
 // ==/UserScript==
+
 (function () {
-  "use strict";
+  'use strict';
 
-  // 后台更新缓存
-  fetch(
-    "https://cdn.jsdelivr.net/gh/koorinyaa/fuyuake@master/userscript.user.js",
-    {
-      cache: "reload",
-    },
-  ).catch(() => {});
+  const magrailbotUrl = 'https://fuyuake.top/xsb/account/authorize';
+  const magrailbotOrigin = new URL(magrailbotUrl).origin;
+  const officialOrigins = ['https://bgm.tv', 'https://bangumi.tv', 'https://chii.in'];
+  const actionsSelector = '#tg-rakuen-home-user-card #tg-rakuen-home-user-actions';
+  const buttonId = 'magrailbot-authorize-button';
+  let handoff = null;
+  let consentHost = null;
 
-  const pathName = window.location.pathname;
+  if (
+    !officialOrigins.includes(window.location.origin) ||
+    !/^\/rakuen\/home\/?$/.test(window.location.pathname)
+  ) {
+    return;
+  }
 
-  // 按钮样式常量
-  const BUTTON_CLASS =
-    "btn-bgm btn btn-xs";
-
-  // 等待元素出现并执行回调
-  const waitForElement = (selector, callback, continuous = false) => {
-    const observer = new MutationObserver(() => {
-      const elements = document.querySelectorAll(selector);
-      if (elements.length > 0) {
-        callback(elements);
-        if (!continuous) observer.disconnect();
-      }
-    });
-
-    observer.observe(document.body, { childList: true, subtree: true });
-
-    // 如果元素已存在，立即执行
-    const elements = document.querySelectorAll(selector);
-    if (elements.length > 0) {
-      callback(elements);
-      if (!continuous) observer.disconnect();
+  /** 让重绘后的入口继续反映当前交接状态 */
+  function updateButton() {
+    const button = document.getElementById(buttonId);
+    if (button) {
+      button.disabled = handoff !== null;
+      button.textContent = handoff ? '正在连接…' : 'MagrailBot';
     }
-  };
+  }
 
-  // 添加按钮
-  const addButton = (containerSelector, buttonId, buttonText, onClick) => {
-    const $container = $(containerSelector);
-    if ($container.find(`#${buttonId}`).length > 0) return;
+  /**
+   * 结束本次交接并释放消息订阅和计时器
+   * @param {string} message 失败原因，空字符串表示正常清理
+   */
+  function finishHandoff(message = '') {
+    if (!handoff) {
+      return;
+    }
+    window.removeEventListener('message', handoff.onMessage);
+    window.clearTimeout(handoff.timeout);
+    window.clearInterval(handoff.connect);
+    window.clearInterval(handoff.closedCheck);
+    handoff = null;
+    updateButton();
+    if (message) {
+      window.alert(message);
+    }
+  }
 
-    const $button = $(
-      `<button id="${buttonId}" class="${BUTTON_CLASS}">${buttonText}</button>`,
-    );
-    $button.on("click", onClick);
-    $container.append($button);
-  };
+  /** 用户点击授权按钮时直接打开接收页，避免异步等待导致弹窗被拦截 */
+  function startHandoff() {
+    if (handoff) {
+      return;
+    }
 
-  // 为所有匹配的容器添加按钮
-  const addButtonToAll = (
-    containerSelector,
-    buttonClass,
-    buttonText,
-    onClick,
-  ) => {
-    $(containerSelector).each(function () {
-      const $container = $(this);
-      if ($container.find(`.${buttonClass}`).length > 0) return;
+    let token = null;
+    try {
+      const stored = window.localStorage.getItem('tinygrail:access-token');
+      if (typeof stored === 'string' && stored.trim() && !/[\r\n]/.test(stored)) {
+        token = stored.trim();
+      }
+    } catch {
+      window.alert('暂时无法获取小圣杯授权，请重新进入小圣杯后重试。');
+      return;
+    }
+    if (!token) {
+      window.alert('请先在小圣杯完成授权，再授权 MagrailBot。');
+      return;
+    }
 
-      const $button = $(
-        `<button class="${buttonClass} ${BUTTON_CLASS}">${buttonText}</button>`,
-      );
-      $button.on("click", onClick);
-      $container.append($button);
+    // 保留 opener 供接收页核对发起窗口
+    let popup = null;
+    try {
+      popup = window.open(magrailbotUrl, '_blank');
+    } catch {
+      token = null;
+      window.alert('授权窗口未能打开，请允许本站弹出窗口后重试。');
+      return;
+    }
+    if (!popup) {
+      window.alert('授权窗口未能打开，请允许本站弹出窗口后重试。');
+      return;
+    }
+    let nonce = null;
+
+    /**
+     * 只向本次窗口的精确来源发送一次 token，接收确认后立即结束握手
+     * @param {MessageEvent} event 接收页发出的握手消息
+     */
+    function onMessage(event) {
+      if (event.origin !== magrailbotOrigin || event.source !== popup) {
+        return;
+      }
+      const data = event.data;
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        return;
+      }
+      if (
+        data.type === 'magrailbot-ready' &&
+        nonce === null &&
+        typeof data.nonce === 'string' &&
+        /^[a-f0-9]{64}$/.test(data.nonce)
+      ) {
+        nonce = data.nonce;
+        window.clearInterval(handoff.connect);
+        popup.postMessage({ type: 'magrailbot-authorize', nonce, token }, magrailbotOrigin);
+        token = null;
+      } else if (data.type === 'magrailbot-received' && nonce !== null && data.nonce === nonce) {
+        finishHandoff();
+      }
+    }
+
+    window.addEventListener('message', onMessage);
+    handoff = {
+      onMessage,
+      connect: window.setInterval(() => {
+        popup.postMessage({ type: 'magrailbot-connect' }, magrailbotOrigin);
+      }, 500),
+      timeout: window.setTimeout(() => {
+        token = null;
+        finishHandoff('暂时无法连接 MagrailBot，请稍后重新授权。');
+      }, 35_000),
+      closedCheck: window.setInterval(() => {
+        if (popup.closed) {
+          token = null;
+          finishHandoff();
+        }
+      }, 500),
+    };
+    updateButton();
+  }
+
+  /** 复用 TinyGrail 的按钮及弹窗样式，授权确认保留浏览器点击手势 */
+  function showConsent() {
+    if (handoff || consentHost) {
+      return;
+    }
+    if (typeof HTMLDialogElement === 'undefined') {
+      if (window.confirm('允许 MagrailBot 使用当前小圣杯账户，按你保存的配置执行托管任务？')) {
+        startHandoff();
+      }
+      return;
+    }
+
+    consentHost = document.createElement('div');
+    consentHost.className = 'tinygrail';
+    const dialog = document.createElement('dialog');
+    dialog.className = 'modal modal-bottom sm:modal-middle overflow-hidden';
+    dialog.setAttribute('aria-labelledby', 'magrailbot-authorize-title');
+    dialog.setAttribute('aria-describedby', 'magrailbot-authorize-description');
+
+    const box = document.createElement('div');
+    box.className = 'modal-box max-w-full sm:max-w-sm';
+    const title = document.createElement('h3');
+    title.id = 'magrailbot-authorize-title';
+    title.className = 'text-lg font-bold';
+    title.textContent = '授权 MagrailBot';
+    const description = document.createElement('p');
+    description.id = 'magrailbot-authorize-description';
+    description.className = 'mt-4 text-sm';
+    description.textContent =
+      '允许 MagrailBot 使用当前小圣杯账户，按你保存的配置执行托管任务。关闭页面不影响已开启的托管。';
+
+    const actions = document.createElement('div');
+    actions.className = 'mt-4 flex justify-end gap-2';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'btn btn-sm btn-ghost';
+    cancel.textContent = '取消';
+    cancel.addEventListener('click', () => {
+      dialog.close();
     });
-  };
-
-  // Bot授权按钮
-  if (pathName.startsWith("/rakuen/home")) {
-    waitForElement(
-      "#tg-rakuen-home-user-card #tg-rakuen-home-user-actions",
-      () => {
-        addButton(
-          "#tg-rakuen-home-user-card #tg-rakuen-home-user-actions",
-          "fuyuake-bot",
-          "bot授权",
-          function () {
-            $.ajax({
-              url: "https://tinygrail.com/api/event/share/bonus/test/-1",
-              type: "POST",
-              async: false,
-              xhrFields: { withCredentials: true },
-              error: (xhr) => {
-                const text = xhr.responseText;
-                const start =
-                  text.indexOf(".AspNetCore.Identity.Application=") + 33;
-                const end = text.indexOf("Origin:");
-                const cookie = text.substring(start, end);
-
-                if (
-                  confirm(
-                    "是否同意将小圣杯操作权限授权给fuyuake，每次小圣杯退出登录或重新登录都会使授权失效",
-                  )
-                ) {
-                  window.open(`https://fuyuake.top/xsb/bot?token=${cookie}`);
-                }
-              },
-            });
-          },
-        );
-      },
-      true,
-    );
+    const authorize = document.createElement('button');
+    authorize.type = 'button';
+    authorize.className = 'btn-bgm btn btn-sm';
+    authorize.textContent = '授权';
+    authorize.addEventListener('click', () => {
+      dialog.close();
+      startHandoff();
+    });
+    dialog.addEventListener('close', () => {
+      consentHost?.remove();
+      consentHost = null;
+    });
+    actions.append(cancel, authorize);
+    box.append(title, description, actions);
+    dialog.append(box);
+    consentHost.append(dialog);
+    document.body.append(consentHost);
+    dialog.showModal();
   }
 
-  // 功能2: 角色头像点击事件
-  if (
-    pathName.startsWith("/rakuen/home") ||
-    pathName.startsWith("/rakuen/topic/crt/") ||
-    pathName.startsWith("/character") ||
-    pathName.startsWith("/user")
-  ) {
-    waitForElement(
-      "#tg-character-box #tg-trade-box-header-avatar",
-      () => {
-        $("#tg-character-box #tg-trade-box-header-avatar").each(function () {
-          const $avatar = $(this);
-          // 检查是否已绑定事件，避免重复绑定
-          if ($avatar.data("fuyuake-bound")) return;
-
-          $avatar.css("cursor", "pointer");
-          $avatar.on("click", function () {
-            const charaId = $(this).closest("#tg-character-box").attr("data-character-id");
-            if (charaId) {
-              window.open(`https://fuyuake.top/xsb/chara/${charaId}`);
-            } else {
-              alert("未找到角色ID");
-            }
-          });
-
-          // 标记已绑定
-          $avatar.data("fuyuake-bound", true);
-        });
-      },
-      true, // 持续监听
-    );
+  /** 在小圣杯首页操作区添加入口按钮 */
+  function ensureButton() {
+    const actions = document.querySelector(actionsSelector);
+    if (!actions || actions.querySelector(`#${buttonId}`)) {
+      return;
+    }
+    const button = document.createElement('button');
+    button.id = buttonId;
+    button.type = 'button';
+    button.className = 'btn-bgm btn btn-xs';
+    button.addEventListener('click', showConsent);
+    actions.append(button);
+    updateButton();
   }
 
-  // 功能3: 用户头像点击事件
-  if (
-    pathName.startsWith("/rakuen/home") ||
-    pathName.startsWith("/rakuen/topic/crt/") ||
-    pathName.startsWith("/character") ||
-    pathName.startsWith("/user")
-  ) {
-    waitForElement(
-      "#tg-user-tinygrail-header #tg-user-avatar",
-      () => {
-        $("#tg-user-tinygrail-header #tg-user-avatar").each(function () {
-          const $avatar = $(this);
-          // 检查是否已绑定事件，避免重复绑定
-          if ($avatar.data("fuyuake-bound")) return;
-          
-          $avatar.css("cursor", "pointer");
-          $avatar.on("click", function () {
-            const username = $(this).closest("#tg-user-tinygrail").attr("data-username");
-            if (username) {
-              window.open(`https://fuyuake.top/xsb/user/${username}`);
-            } else {
-              alert("未找到用户名");
-            }
-          });
-          
-          // 标记已绑定
-          $avatar.data("fuyuake-bound", true);
-        });
-      },
-      true, // 持续监听
-    );
+  const observer = new MutationObserver(ensureButton);
+
+  /** 页面就绪或从前进后退缓存恢复时，添加入口并监听用户区域变化 */
+  function observeActions() {
+    observer.observe(document.body, { childList: true, subtree: true });
+    ensureButton();
   }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', observeActions, { once: true });
+  } else {
+    observeActions();
+  }
+
+  /** 离开页面时释放入口监听、弹窗和授权交接资源 */
+  window.addEventListener('pagehide', () => {
+    document.removeEventListener('DOMContentLoaded', observeActions);
+    observer.disconnect();
+    finishHandoff();
+    consentHost?.remove();
+    consentHost = null;
+  });
+  window.addEventListener('pageshow', event => {
+    if (event.persisted) {
+      observeActions();
+    }
+  });
 })();
