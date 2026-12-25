@@ -15,15 +15,16 @@
   const magrailbotUrl = 'https://fuyuake.top/xsb/account/authorize';
   const magrailbotOrigin = new URL(magrailbotUrl).origin;
   const officialOrigins = ['https://bgm.tv', 'https://bangumi.tv', 'https://chii.in'];
-  const actionsSelector = '#tg-rakuen-home-user-card #tg-rakuen-home-user-actions';
+  const actionRowSelector =
+      '#tg-rakuen-home-user-card #tg-rakuen-home-user-actions > .tg-action-row:not(.tg-magic-actions)';
   const buttonId = 'magrailbot-authorize-button';
   let handoff = null;
   let consentHost = null;
   let parentDockStyle = null;
 
   if (
-    !officialOrigins.includes(window.location.origin) ||
-    !/^\/rakuen\/home\/?$/.test(window.location.pathname)
+      !officialOrigins.includes(window.location.origin) ||
+      !/^\/rakuen\/home\/?$/.test(window.location.pathname)
   ) {
     return;
   }
@@ -105,10 +106,10 @@
         return;
       }
       if (
-        data.type === 'magrailbot-ready' &&
-        nonce === null &&
-        typeof data.nonce === 'string' &&
-        /^[a-f0-9]{64}$/.test(data.nonce)
+          data.type === 'magrailbot-ready' &&
+          nonce === null &&
+          typeof data.nonce === 'string' &&
+          /^[a-f0-9]{64}$/.test(data.nonce)
       ) {
         nonce = data.nonce;
         window.clearInterval(handoff.connect);
@@ -148,11 +149,11 @@
       const parentWindow = window.parent;
       const frame = window.frameElement;
       if (
-        !frame ||
-        frame.tagName !== 'IFRAME' ||
-        frame.id !== 'right' ||
-        parentWindow.location.origin !== window.location.origin ||
-        !/^\/rakuen\/?$/.test(parentWindow.location.pathname)
+          !frame ||
+          frame.tagName !== 'IFRAME' ||
+          frame.id !== 'right' ||
+          parentWindow.location.origin !== window.location.origin ||
+          !/^\/rakuen\/?$/.test(parentWindow.location.pathname)
       ) {
         return null;
       }
@@ -240,7 +241,7 @@
     description.id = 'magrailbot-authorize-description';
     description.className = 'mt-4 text-sm';
     description.textContent =
-      '允许 MagrailBot 使用当前小圣杯账户，按你保存的配置执行托管任务。关闭页面不影响已开启的托管。';
+        '允许 MagrailBot 使用当前小圣杯账户，按你保存的配置执行托管任务。关闭页面不影响已开启的托管。';
 
     const actions = document.createElement('div');
     actions.className = 'mt-4 flex justify-end gap-2';
@@ -277,18 +278,19 @@
     hideParentDock();
   }
 
-  /** 在小圣杯首页操作区添加入口按钮 */
+  /** 在小圣杯首页的普通操作排添加授权入口 */
   function ensureButton() {
-    const actions = document.querySelector(actionsSelector);
-    if (!actions || actions.querySelector(`#${buttonId}`)) {
+    const actionRow = document.querySelector(actionRowSelector);
+    if (!actionRow || actionRow.querySelector(`#${buttonId}`)) {
       return;
     }
     const button = document.createElement('button');
     button.id = buttonId;
     button.type = 'button';
-    button.className = 'btn-bgm btn btn-xs';
+    button.className = 'btn btn-xs';
+    button.style.setProperty('--action-colors', '#ffcc43, #ffa539');
     button.addEventListener('click', showConsent);
-    actions.append(button);
+    actionRow.append(button);
     updateButton();
   }
 
@@ -301,7 +303,9 @@
   }
 
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', observeActions, { once: true });
+    document.addEventListener('DOMContentLoaded', observeActions, {
+      once: true,
+    });
   } else {
     observeActions();
   }
